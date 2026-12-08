@@ -1,5 +1,15 @@
 # Protocol Conformance Audit — Rust Client
 
+## 2026-12-08 — `with_cycles` falls back to client subject defaults (0.3.3)
+
+**Problem.** `with_cycles` used `config.subject.unwrap_or_default()`, so it never read the client's `tenant`, `workspace`, `app`, `workflow`, `agent` or `toolset` defaults (builder or `CYCLES_*` env). Without an explicit `.subject(...)` on every call the subject was empty and `validate_subject` rejected the reserve. Python's `@cycles` and TypeScript's `withCycles` fill each unset field from the client config. Found by the docs-vs-implementation review (finding C7): the docs' Rust samples omitted `.subject(...)` and failed.
+
+**Change.** `subject_with_client_defaults` merges field by field: a non-empty value on the call wins, otherwise the client default, otherwise unset. Empty strings count as unset, as in Python (`if not val`); TypeScript differs here (`resolved ?? default` keeps an explicit `""` and then omits it), so an explicit empty field with a client default sends the default in Rust and Python but nothing in TypeScript. `dimensions` passes through; the client has no default for it. Validation still runs in `reserve`, so a call with neither a subject nor client defaults still fails before any request is sent. `CyclesClient::reserve` (the guard-producing API) and `create_reservation` (the raw request) are unchanged; they send the subject they are given. Before the fix the failure was local: `reserve` validated the empty subject and returned `Error::Validation` without a request.
+
+**Tests.** `tests/lifecycle_test.rs` compares the complete wire `subject`: a call without a subject sends all six client defaults, each with a distinct value; an explicit workspace wins, an empty agent falls back to the client's agent, the missing tenant is filled and dimensions pass through; an empty client default (`app`) is omitted entirely; no subject and no defaults returns `Error::Validation` with no request sent. Full suite green, clippy (`-D warnings`) and fmt clean, tarpaulin 95.87% (lifecycle.rs 60/60). Version 0.3.3.
+
+**Dependencies.** The PR's `cargo audit --deny warnings` job failed on advisories published since main last passed: `serde_json` 1.0.154 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659; fixed in 1.0.157) and a yanked `pin-project-lite` 0.2.17 (via `tracing`). The lockfile moves to `serde_json` 1.0.157 and `pin-project-lite` 0.2.19; `Cargo.toml` constraints are unchanged. The full suite (266 tests) passes on the 1.88 MSRV toolchain.
+
 ## 2026-11-23 — Dependency review
 
 PR #116 updates the Scorecard action to its verified upstream v2.6.0 commit (`23f22cd`). The Rust 1.88 CI job for PR #117 rejected `uuid` 1.29.3 because it requires Rust 1.89. The SDK keeps its existing `uuid` constraint and locked version 1.26.1.

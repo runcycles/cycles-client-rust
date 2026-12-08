@@ -39,6 +39,7 @@
 use std::future::Future;
 
 use crate::client::CyclesClient;
+use crate::config::CyclesConfig;
 use crate::error::Error;
 use crate::models::common::{Action, Amount, CyclesMetrics, Subject};
 use crate::models::enums::CommitOveragePolicy;
@@ -113,7 +114,10 @@ impl WithCyclesConfig {
         self
     }
 
-    /// Set the subject (who is spending).
+    /// Set the subject (who is spending). Fields left unset (or empty) fall back to
+    /// the client's configured defaults (`CyclesClientBuilder::tenant`, `workspace`,
+    /// `app`, `workflow`, `agent`, `toolset`). Without a subject the client defaults
+    /// are used as a whole.
     pub fn subject(mut self, subject: Subject) -> Self {
         self.subject = Some(subject);
         self
@@ -147,6 +151,29 @@ impl WithCyclesConfig {
     pub fn metrics(mut self, metrics: CyclesMetrics) -> Self {
         self.metrics = Some(metrics);
         self
+    }
+}
+
+/// Fill each unset subject field from the client's configured defaults
+/// (`CyclesConfig::tenant`, `workspace`, `app`, `workflow`, `agent`, `toolset`),
+/// as Python's `@cycles` does (TypeScript's `withCycles` also fills unset fields but
+/// treats an explicit empty string as set). A non-empty field set on the call wins;
+/// an empty string counts as unset. `dimensions` has no client default.
+fn subject_with_client_defaults(subject: Option<Subject>, defaults: &CyclesConfig) -> Subject {
+    fn pick(explicit: Option<String>, default: &Option<String>) -> Option<String> {
+        explicit
+            .filter(|v| !v.is_empty())
+            .or_else(|| default.clone().filter(|v| !v.is_empty()))
+    }
+    let subject = subject.unwrap_or_default();
+    Subject {
+        tenant: pick(subject.tenant, &defaults.tenant),
+        workspace: pick(subject.workspace, &defaults.workspace),
+        app: pick(subject.app, &defaults.app),
+        workflow: pick(subject.workflow, &defaults.workflow),
+        agent: pick(subject.agent, &defaults.agent),
+        toolset: pick(subject.toolset, &defaults.toolset),
+        dimensions: subject.dimensions,
     }
 }
 
@@ -202,7 +229,7 @@ where
     F: FnOnce(GuardContext) -> Fut,
     Fut: Future<Output = Result<(T, Amount), Box<dyn std::error::Error + Send + Sync>>>,
 {
-    let subject = config.subject.unwrap_or_default();
+    let subject = subject_with_client_defaults(config.subject, client.config());
 
     let reserve_req = ReservationCreateRequest {
         idempotency_key: crate::models::IdempotencyKey::random(),
