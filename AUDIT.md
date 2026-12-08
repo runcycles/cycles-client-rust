@@ -8,6 +8,8 @@
 
 **Tests.** `tests/lifecycle_test.rs` compares the complete wire `subject`: a call without a subject sends all six client defaults, each with a distinct value; an explicit workspace wins, an empty agent falls back to the client's agent, the missing tenant is filled and dimensions pass through; an empty client default (`app`) is omitted entirely; no subject and no defaults returns `Error::Validation` with no request sent. Full suite green, clippy (`-D warnings`) and fmt clean, tarpaulin 95.87% (lifecycle.rs 60/60). Version 0.3.3.
 
+**Dependencies.** The PR's `cargo audit --deny warnings` job failed on advisories published since main last passed: `serde_json` 1.0.154 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659; fixed in 1.0.157) and a yanked `pin-project-lite` 0.2.17 (via `tracing`). The lockfile moves to `serde_json` 1.0.157 and `pin-project-lite` 0.2.19; `Cargo.toml` constraints are unchanged. The full suite (266 tests) passes on the 1.88 MSRV toolchain.
+
 ## 2026-11-23 — Dependency review
 
 PR #116 updates the Scorecard action to its verified upstream v2.6.0 commit (`23f22cd`). The Rust 1.88 CI job for PR #117 rejected `uuid` 1.29.3 because it requires Rust 1.89. The SDK keeps its existing `uuid` constraint and locked version 1.26.1.
