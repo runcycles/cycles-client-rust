@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.3.3] - 2026-12-08
+
+### Fixed
+
+- **`with_cycles` now uses the client's default subject fields.** It built the
+  reservation subject from `WithCyclesConfig::subject` alone
+  (`unwrap_or_default()`), so a client configured with `.tenant("acme")`, or
+  `CYCLES_TENANT`, still built an empty subject unless every call repeated it,
+  and `reserve` rejected it with a validation error before sending anything.
+  Each subject field (`tenant`, `workspace`, `app`, `workflow`, `agent`,
+  `toolset`) now falls back to the client config when the call leaves it
+  unset or empty, as Python's `@cycles` does. TypeScript's `withCycles` also
+  fills unset fields, but treats an explicit empty string as set (and then
+  omits it). Fields set on the call still win; `dimensions` has no client
+  default. `CyclesClient::reserve` and `create_reservation` are unchanged:
+  they send the subject as built.
+
 ## [0.3.2] - 2026-07-28
 
 ### Added

@@ -19,7 +19,7 @@ This crate implements the reserve-execute-commit lifecycle with an idiomatic Rus
 
 ```toml
 [dependencies]
-runcycles = "0.2"
+runcycles = "0.3.3"
 ```
 
 > **Unit must match the budget.** The `Amount` you pass to `reserve`,
@@ -46,9 +46,10 @@ async fn main() -> Result<(), runcycles::Error> {
 
     let reply = with_cycles(
         &client,
+        // Subject defaults to the client's tenant/workspace/app/workflow/agent/toolset;
+        // add `.subject(Subject { .. })` to override individual fields.
         WithCyclesConfig::new(Amount::tokens(1000))
-            .action("llm.completion", "gpt-4o")
-            .subject(Subject { tenant: Some("acme".into()), ..Default::default() }),
+            .action("llm.completion", "gpt-4o"),
         |ctx| async move {
             // ctx.caps, ctx.decision, ctx.reservation_id available
             let result = call_llm("Hello").await;

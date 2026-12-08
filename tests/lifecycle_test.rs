@@ -205,3 +205,120 @@ async fn with_cycles_config_builder_all_fields() {
     // Just verify it compiles and builds without panic
     let _ = cfg;
 }
+
+// ---- Subject defaults from the client config (parity with Python/TypeScript) ----
+
+async fn run_and_capture_subject(
+    client: CyclesClient,
+    server: &MockServer,
+    config: WithCyclesConfig,
+) -> serde_json::Value {
+    mock_reserve("rsv_def").mount(server).await;
+    mock_commit("rsv_def").mount(server).await;
+    mock_extend("rsv_def").mount(server).await;
+    with_cycles(&client, config, |_ctx| async move {
+        Ok(((), Amount::tokens(10)))
+    })
+    .await
+    .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let reserve = requests
+        .iter()
+        .find(|r| r.url.path() == "/v1/reservations")
+        .expect("reserve request");
+    let body: serde_json::Value = serde_json::from_slice(&reserve.body).unwrap();
+    body["subject"].clone()
+}
+
+#[tokio::test]
+async fn with_cycles_without_subject_uses_all_client_defaults() {
+    let server = MockServer::start().await;
+    let client = CyclesClient::builder("test-key", server.uri())
+        .tenant("t-acme")
+        .workspace("w-prod")
+        .app("a-chat")
+        .workflow("f-flow")
+        .agent("g-bot")
+        .toolset("s-tools")
+        .journal_enabled(false)
+        .build();
+
+    let subject = run_and_capture_subject(
+        client,
+        &server,
+        WithCyclesConfig::new(Amount::tokens(1000)).action("llm.completion", "gpt-4o"),
+    )
+    .await;
+    assert_eq!(
+        subject,
+        json!({"tenant": "t-acme", "workspace": "w-prod", "app": "a-chat",
+               "workflow": "f-flow", "agent": "g-bot", "toolset": "s-tools"})
+    );
+}
+
+#[tokio::test]
+async fn with_cycles_explicit_fields_win_and_missing_ones_fall_back() {
+    let server = MockServer::start().await;
+    let client = CyclesClient::builder("test-key", server.uri())
+        .tenant("acme")
+        .workspace("prod")
+        .agent("default-agent")
+        .journal_enabled(false)
+        .build();
+
+    let mut dims = std::collections::HashMap::new();
+    dims.insert("team".to_string(), "a".to_string());
+    let subject = run_and_capture_subject(
+        client,
+        &server,
+        WithCyclesConfig::new(Amount::tokens(1000))
+            .action("llm.completion", "gpt-4o")
+            .subject(Subject {
+                workspace: Some("dev".into()),
+                agent: Some(String::new()),
+                dimensions: Some(dims),
+                ..Default::default()
+            }),
+    )
+    .await;
+    // Explicit workspace wins; empty agent counts as unset and falls back; tenant fills in.
+    assert_eq!(
+        subject,
+        json!({"tenant": "acme", "workspace": "dev", "agent": "default-agent",
+               "dimensions": {"team": "a"}})
+    );
+}
+
+#[tokio::test]
+async fn with_cycles_omits_empty_client_defaults() {
+    let server = MockServer::start().await;
+    let client = CyclesClient::builder("test-key", server.uri())
+        .tenant("acme")
+        .app("")
+        .journal_enabled(false)
+        .build();
+
+    let subject = run_and_capture_subject(
+        client,
+        &server,
+        WithCyclesConfig::new(Amount::tokens(1000)).action("llm.completion", "gpt-4o"),
+    )
+    .await;
+    assert_eq!(subject, json!({"tenant": "acme"}));
+}
+
+#[tokio::test]
+async fn with_cycles_without_subject_or_defaults_fails_validation() {
+    let (server, client) = setup().await;
+    let result = with_cycles(
+        &client,
+        WithCyclesConfig::new(Amount::tokens(1000)).action("llm.completion", "gpt-4o"),
+        |_ctx| async move { Ok(((), Amount::tokens(10))) },
+    )
+    .await;
+    assert!(
+        matches!(result, Err(Error::Validation(_))),
+        "got {result:?}"
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
