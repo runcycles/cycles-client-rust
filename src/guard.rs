@@ -45,7 +45,7 @@ use crate::error::Error;
 use crate::heartbeat::{start_heartbeat, CreateLeaseSample};
 use crate::journal::{JournalMode, PendingCommitRecord};
 use crate::models::common::{Action, Subject};
-use crate::models::enums::{CommitStatus, EventStatus};
+use crate::models::enums::{CommitOveragePolicy, CommitStatus, EventStatus};
 use crate::models::request::{CommitRequest, EventCreateRequest, ReleaseRequest};
 use crate::models::response::{CommitResponse, ReleaseResponse};
 use crate::models::{Caps, Decision, ReservationId};
@@ -426,9 +426,13 @@ impl ReservationGuard {
             subject: self.subject.clone(),
             action: self.action.clone(),
             actual: req.actual.clone(),
-            // No overage policy: the server default ALLOW_IF_AVAILABLE never
-            // rejects, which is what we want — the spend already happened.
-            overage_policy: None,
+            // Explicit ALLOW_IF_AVAILABLE: since runtime spec 0.1.25.19 an
+            // omitted policy inherits the budget's or tenant's
+            // commit_overage_policy, and an inherited REJECT with insufficient
+            // funds would refuse spend that already happened. Bodies already
+            // journaled by older versions replay as stored, so a same-key
+            // replay of an applied event cannot hit IDEMPOTENCY_MISMATCH.
+            overage_policy: Some(CommitOveragePolicy::AllowIfAvailable),
             metrics: req.metrics.clone(),
             client_time_ms: None,
             metadata: Some(serde_json::Value::Object(metadata)),
