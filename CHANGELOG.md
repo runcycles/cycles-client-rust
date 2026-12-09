@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.3.5] - 2026-12-09
+
+### Fixed
+
+- **Journal replay logs a settlement it discards.** When startup replay or
+  `flush_pending_commits` gets a terminal rejection for a journaled commit or
+  expired-commit fallback event (for example `409 BUDGET_FROZEN` or
+  `404 NOT_FOUND` on the event), it removes the record. It used to do so
+  silently, so a fallback event that never recorded its spend left no trace in
+  the logs. It now logs an `ERROR` with the reservation ID, the settlement kind
+  (`commit` or `event fallback`), the HTTP status, error code, request ID and
+  error, and asks the operator to check whether the spend was recorded (a
+  commit rejected with `RESERVATION_FINALIZED`, for example, may already be
+  settled). For fallback events this matches the live `ReservationGuard::commit`
+  path and the Python, TypeScript and Java replay engines. Behaviour is
+  otherwise unchanged.
+
 ## [0.3.4] - 2026-12-09
 
 ### Fixed
