@@ -1,6 +1,6 @@
 [package]
 name = "runcycles"
-version = "0.3.4"
+version = "0.3.5"
 edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0"
@@ -48,4 +48,5 @@ pretty_assertions = "1"
 proptest = "1"
 tokio = { version = "1", features = ["full", "test-util"] }
 tracing-test = "0.2"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 wiremock = "0.6"

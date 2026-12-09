@@ -1727,7 +1727,7 @@ dependencies = [
 
 [[package]]
 name = "runcycles"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "async-openai",
  "bon",
@@ -1744,6 +1744,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
  "tracing-test",
  "uuid",
  "wiremock",

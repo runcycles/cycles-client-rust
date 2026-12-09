@@ -44,6 +44,36 @@ enum ReplayOutcome {
     Retain(Option<Duration>),
 }
 
+#[derive(Clone, Copy)]
+enum ReplayKind {
+    Commit,
+    Event,
+}
+
+/// Logs a journaled settlement that replay is about to discard after a
+/// terminal rejection, so operators can check whether the spend was recorded.
+fn log_replay_rejection(kind: ReplayKind, reservation_id: &str, error: &Error) {
+    let settlement = match kind {
+        ReplayKind::Commit => "commit",
+        ReplayKind::Event => "event fallback",
+    };
+    // The protocol code as the server spells it, e.g. "NOT_FOUND".
+    let error_code = error
+        .error_code()
+        .and_then(|code| serde_json::to_value(code).ok())
+        .and_then(|value| value.as_str().map(str::to_owned));
+    tracing::error!(
+        reservation_id,
+        settlement,
+        status = error.status(),
+        error_code = error_code.as_deref(),
+        request_id = error.request_id(),
+        error = %error,
+        "journaled settlement got a terminal rejection during replay; discarding the record. \
+         Check whether the spend was recorded and reconcile it if not"
+    );
+}
+
 pub(crate) fn is_expired_commit(error: &Error) -> bool {
     error.error_code() == Some(ErrorCode::ReservationExpired) || error.status() == Some(410)
 }
@@ -603,7 +633,10 @@ impl CyclesClient {
                     Err(error) if requires_durable_replay(&error) => {
                         ReplayOutcome::Retain(error.retry_after())
                     }
-                    Err(_) => ReplayOutcome::Terminal,
+                    Err(error) => {
+                        log_replay_rejection(ReplayKind::Commit, &record.reservation_id, &error);
+                        ReplayOutcome::Terminal
+                    }
                 }
             }
             JournalMode::Event => {
@@ -654,7 +687,10 @@ impl CyclesClient {
             Err(error) if requires_durable_replay(&error) => {
                 ReplayOutcome::Retain(error.retry_after())
             }
-            Err(_) => ReplayOutcome::Terminal,
+            Err(error) => {
+                log_replay_rejection(ReplayKind::Event, &record.reservation_id, &error);
+                ReplayOutcome::Terminal
+            }
         }
     }
 

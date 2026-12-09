@@ -19,7 +19,7 @@ This crate implements the reserve-execute-commit lifecycle with an idiomatic Rus
 
 ```toml
 [dependencies]
-runcycles = "0.3.4"
+runcycles = "0.3.5"
 ```
 
 > **Unit must match the budget.** The `Amount` you pass to `reserve`,
