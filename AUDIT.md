@@ -1,5 +1,13 @@
 # Protocol Conformance Audit — Rust Client
 
+## 2026-12-09 — Fallback events send an explicit overage policy (0.3.4)
+
+**Problem.** `ReservationGuard::event_fallback_request` set `overage_policy: None`, relying on the spec default `ALLOW_IF_AVAILABLE` ("never rejects"). cycles-protocol runtime 0.1.25.19 removed that schema default: an omitted policy now inherits the deepest budget's `commit_overage_policy`, then the tenant's `default_commit_overage_policy`. cycles-server 0.1.25.64 implements it, so against an inherited `REJECT` with insufficient funds the fallback event returned `409 BUDGET_EXCEEDED` and spend that had already happened went unrecorded.
+
+**Fix.** New fallback requests set `Some(CommitOveragePolicy::AllowIfAvailable)`, matching cycles-spring-ai-starter 0.4.1 and the Python (0.5.4) and TypeScript (0.4.4) clients. Journal replay sends the stored `event_fallback_body`, so records written by 0.3.3 or earlier keep their original payload and idempotent replays still match.
+
+**Verification.** `recovery_test.rs` asserts `"overage_policy": "ALLOW_IF_AVAILABLE"` on the wire. `journal_test.rs::expired_commit_persists_event_mode_before_restart_replay` asserts the journaled body carries the policy, rewrites the record without it (the 0.3.3 shape), and asserts the restart replay sends exactly the stored body. `cargo fmt --check` and `cargo clippy --all-targets --all-features -D warnings` are clean; 266 tests pass.
+
 ## 2026-12-08 — `with_cycles` falls back to client subject defaults (0.3.3)
 
 **Problem.** `with_cycles` used `config.subject.unwrap_or_default()`, so it never read the client's `tenant`, `workspace`, `app`, `workflow`, `agent` or `toolset` defaults (builder or `CYCLES_*` env). Without an explicit `.subject(...)` on every call the subject was empty and `validate_subject` rejected the reserve. Python's `@cycles` and TypeScript's `withCycles` fill each unset field from the client config. Found by the docs-vs-implementation review (finding C7): the docs' Rust samples omitted `.subject(...)` and failed.

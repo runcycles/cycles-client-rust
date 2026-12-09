@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.3.4] - 2026-12-09
+
+### Fixed
+
+- **Expired-commit fallback events send `overage_policy: ALLOW_IF_AVAILABLE`.**
+  When `ReservationGuard::commit` finds the reservation expired, it records
+  the spend with `POST /v1/events`. That request left `overage_policy` unset,
+  relying on the old spec default. Since cycles-protocol runtime 0.1.25.19
+  (cycles-server 0.1.25.64) an omitted policy inherits the budget's
+  `commit_overage_policy` or the tenant's `default_commit_overage_policy`, so a `REJECT` setting with insufficient
+  funds refused spend that had already happened. New fallback requests now
+  send the policy explicitly. Fallback events already journaled by 0.3.3 or
+  earlier are replayed exactly as stored, so a same-key replay of an event
+  that already applied cannot become `409 IDEMPOTENCY_MISMATCH`.
+
 ## [0.3.3] - 2026-12-08
 
 ### Fixed

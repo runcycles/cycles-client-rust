@@ -131,11 +131,9 @@ async fn expired_commit_recovers_via_event() {
         "commit_after_reservation_expired"
     );
 
-    // No overage policy: the server default ALLOW_IF_AVAILABLE never rejects.
-    assert!(
-        body.get("overage_policy").is_none(),
-        "fallback event must not set an overage_policy"
-    );
+    // Explicit policy: an omitted one inherits a REJECT budget/tenant
+    // setting (runtime spec 0.1.25.19) and could refuse completed spend.
+    assert_eq!(body["overage_policy"], "ALLOW_IF_AVAILABLE");
 }
 
 #[tokio::test]

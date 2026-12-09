@@ -232,6 +232,21 @@ async fn expired_commit_persists_event_mode_before_restart_replay() {
         record["event_fallback_body"]["metadata"]["recovered_reservation_id"],
         "rsv_event"
     );
+    assert_eq!(
+        record["event_fallback_body"]["overage_policy"],
+        "ALLOW_IF_AVAILABLE"
+    );
+
+    // Rewrite the record as 0.3.3 journaled it, without overage_policy. Replay
+    // must send the stored body unchanged: adding the field would change the
+    // payload under the same idempotency key and could turn a replay of an
+    // event that already applied into IDEMPOTENCY_MISMATCH.
+    let mut legacy = record.clone();
+    legacy["event_fallback_body"]
+        .as_object_mut()
+        .unwrap()
+        .remove("overage_policy");
+    fs::write(&files[0], serde_json::to_string(&legacy).unwrap()).unwrap();
 
     let _second = durable_client_with_attempts(&server, journal_dir.path(), "key", 1);
     wait_until_journal_empty(journal_dir.path()).await;
@@ -258,6 +273,16 @@ async fn expired_commit_persists_event_mode_before_restart_replay() {
         events[1].headers.get("X-Idempotency-Key"),
         events[2].headers.get("X-Idempotency-Key")
     );
+    let body = |request: &wiremock::Request| -> serde_json::Value {
+        serde_json::from_slice(&request.body).unwrap()
+    };
+    assert_eq!(body(events[0])["overage_policy"], "ALLOW_IF_AVAILABLE");
+    let replayed = body(events[2]);
+    assert!(
+        replayed.get("overage_policy").is_none(),
+        "legacy journal record must replay as stored"
+    );
+    assert_eq!(replayed, legacy["event_fallback_body"]);
 }
 
 #[tokio::test]
