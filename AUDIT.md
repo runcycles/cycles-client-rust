@@ -8,6 +8,8 @@
 
 **Verification.** `recovery_test.rs` asserts `"overage_policy": "ALLOW_IF_AVAILABLE"` on the wire. `journal_test.rs::expired_commit_persists_event_mode_before_restart_replay` asserts the journaled body carries the policy, rewrites the record without it (the 0.3.3 shape), and asserts the restart replay sends exactly the stored body. `cargo fmt --check` and `cargo clippy --all-targets --all-features -D warnings` are clean; 266 tests pass.
 
+**Dependency.** `serde`, `serde_core` and `serde_derive` 1.0.229 were yanked upstream, failing the `cargo audit -D warnings` job; the lockfile moves to 1.0.230. No `Cargo.toml` change.
+
 ## 2026-12-08 — `with_cycles` falls back to client subject defaults (0.3.3)
 
 **Problem.** `with_cycles` used `config.subject.unwrap_or_default()`, so it never read the client's `tenant`, `workspace`, `app`, `workflow`, `agent` or `toolset` defaults (builder or `CYCLES_*` env). Without an explicit `.subject(...)` on every call the subject was empty and `validate_subject` rejected the reserve. Python's `@cycles` and TypeScript's `withCycles` fill each unset field from the client config. Found by the docs-vs-implementation review (finding C7): the docs' Rust samples omitted `.subject(...)` and failed.
