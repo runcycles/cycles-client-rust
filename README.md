@@ -212,6 +212,39 @@ from `reserve`. Other `409` rejections, such as `BUDGET_FROZEN` or
 `error_code()`) says which; `is_overdraft_limit_exceeded()` and
 `is_debt_outstanding()` test for the last two.
 
+### `with_cycles`: denied before the work, or failed after it
+
+From 0.5.0, a failed commit after the closure returned comes back as
+`Error::SettlementFailed`, wrapping the commit error. The work already ran,
+so don't fall back to a cheaper path or re-run the closure. Every other error
+from `with_cycles` means the closure never ran (`BudgetExceeded` is a denied
+reservation) or failed itself (`Validation`). Retrying after an error from
+before the closure can't run the work twice, but a reservation hidden by a
+lost response keeps its hold until it expires. A `Validation` from the closure
+can follow paid work, such as a response that failed to parse, so decide
+inside the closure what is safe to retry:
+
+```rust,no_run
+use runcycles::{with_cycles, CyclesClient, Error, WithCyclesConfig, models::*};
+
+# async fn example(client: &CyclesClient) {
+let cfg = WithCyclesConfig::new(Amount::tokens(1000)).action("llm.completion", "gpt-4o");
+match with_cycles(client, cfg, |_ctx| async move { Ok(("reply".to_string(), Amount::tokens(42))) }).await {
+    Ok(reply) => println!("{reply}"),
+    Err(Error::BudgetExceeded { .. }) => {
+        // Denied before the work ran: a fallback is safe here.
+    }
+    Err(Error::SettlementFailed { reservation_id, commit_error }) => match *commit_error {
+        // Journaled; the SDK replays it with the same idempotency key.
+        Error::CommitPending { .. } => {}
+        // Rejected, unconfirmed or unrecorded: the spend is real, reconcile it.
+        other => eprintln!("settlement of {reservation_id} failed: {other}"),
+    },
+    Err(other) => eprintln!("{other}"),
+}
+# }
+```
+
 ## Configuration
 
 ### From code
