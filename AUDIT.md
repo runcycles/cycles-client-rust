@@ -1,6 +1,6 @@
 # Protocol Conformance Audit — Rust Client
 
-## 2026-12-10 — Keep the budget error code (unreleased, breaking)
+## 2026-12-10 — Keep the budget error code (0.4.0, breaking)
 
 **Problem.** The runtime spec's `ErrorCode` distinguishes `BUDGET_EXCEEDED`, `OVERDRAFT_LIMIT_EXCEEDED` and `DEBT_OUTSTANDING` on `409`. `Error::from_response` mapped all three to `Error::BudgetExceeded`, which had no code field, and `error_code()` answered `BudgetExceeded` for the variant. Callers could not tell an exhausted budget from an exceeded overdraft limit or outstanding debt, which need different remedies, and the 0.3.5 replay discard log recorded `BUDGET_EXCEEDED` for all three (noted as a limitation in the entry below). The Python client keeps the code (`OverdraftLimitExceededError`, `DebtOutstandingError`).
 
