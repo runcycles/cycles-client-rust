@@ -1,6 +1,6 @@
 # Protocol Conformance Audit — Rust Client
 
-## 2026-12-10 — `with_cycles` settlement failures get their own error (unreleased, breaking)
+## 2026-12-10 — `with_cycles` settlement failures get their own error (0.5.0, breaking)
 
 **Problem.** `with_cycles` propagated `guard.commit(...)` errors with `?`. A commit rejected with `409 BUDGET_EXCEEDED` or `OVERDRAFT_LIMIT_EXCEEDED` maps to `Error::BudgetExceeded`, the same variant as a `DENY` on the reservation, and transport, 5xx and deserialization errors are likewise identical before and after the closure. A caller could not tell from the error whether the guarded work had run, so documented fallback and retry patterns needed a caller-side "the closure started" flag, and code without one could pay twice (fallback after paid work) or hide spend. The Python `@cycles` decorator and TypeScript `withCycles` handle commit request failures (HTTP and transport) internally and do not raise them to the caller, so they have no such ambiguity; they do propagate failures in settlement setup, such as a failed journal write, after the work succeeded.
 
