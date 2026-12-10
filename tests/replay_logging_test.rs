@@ -291,3 +291,42 @@ async fn retained_replay_logs_no_discard() {
     assert_eq!(journal_files(dir.path()).len(), 1);
     assert!(!logs.text().contains(DISCARD_MESSAGE), "{}", logs.text());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn rejected_commit_replay_logs_the_budget_error_code() {
+    let (logs, _guard) = capture_logs();
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    mount_reserve_allow(&server, "rsv_log_overdraft").await;
+    mount_extend(&server, "rsv_log_overdraft").await;
+    mount_once(
+        &server,
+        "/v1/reservations/rsv_log_overdraft/commit",
+        503,
+        json!({"error": "INTERNAL_ERROR", "message": "temporary", "request_id": "req-o1"}),
+    )
+    .await;
+    mount_always(
+        &server,
+        "/v1/reservations/rsv_log_overdraft/commit",
+        409,
+        json!({"error": "OVERDRAFT_LIMIT_EXCEEDED", "message": "overdraft limit", "request_id": "req-o2"}),
+    )
+    .await;
+
+    journal_pending_commit(&server, dir.path()).await;
+    let _replayer = durable_client(&server, dir.path());
+    wait_until_journal_empty(dir.path()).await;
+
+    let text = logs.text();
+    let line = text
+        .lines()
+        .find(|line| line.contains(DISCARD_MESSAGE))
+        .unwrap_or_else(|| panic!("no discard log in:\n{text}"));
+    assert!(line.contains("status=409"), "{line}");
+    assert!(
+        line.contains("error_code=\"OVERDRAFT_LIMIT_EXCEEDED\""),
+        "{line}"
+    );
+    assert!(line.contains("request_id=\"req-o2\""), "{line}");
+}

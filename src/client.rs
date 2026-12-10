@@ -74,6 +74,46 @@ fn log_replay_rejection(kind: ReplayKind, reservation_id: &str, error: &Error) {
     );
 }
 
+/// `DecisionReasonCode` values the runtime spec lists (v0.1.25 base and the
+/// v0.1.26 runtime extension). The field is an open string; anything else is
+/// logged and handled as a generic denial.
+const KNOWN_DENY_REASONS: &[&str] = &[
+    "BUDGET_EXCEEDED",
+    "BUDGET_FROZEN",
+    "BUDGET_CLOSED",
+    "BUDGET_NOT_FOUND",
+    "OVERDRAFT_LIMIT_EXCEEDED",
+    "DEBT_OUTSTANDING",
+    "TENANT_CLOSED",
+    "ACTION_QUOTA_EXCEEDED",
+    "ACTION_KIND_DENIED",
+    "ACTION_KIND_NOT_ALLOWED",
+];
+
+/// Logs a `DENY` whose `reason_code` the spec doesn't list, as its
+/// `DecisionReasonCode` rules require. The response is returned unchanged,
+/// so callers still see the raw reason.
+fn log_unknown_deny_reason(endpoint: &'static str, denied: bool, reason_code: Option<&str>) {
+    if let Some(reason) = reason_code.filter(|r| denied && !KNOWN_DENY_REASONS.contains(r)) {
+        tracing::warn!(
+            endpoint,
+            reason_code = reason,
+            "decision DENY with an unrecognized reason_code; handle it as a generic denial"
+        );
+    }
+}
+
+/// The error code for a `DENY` decision: the budget code named by
+/// `reason_code`, or `BudgetExceeded` for any other or missing reason.
+fn deny_error_code(reason_code: Option<&str>) -> ErrorCode {
+    match reason_code
+        .and_then(|r| serde_json::from_value(serde_json::Value::String(r.to_owned())).ok())
+    {
+        Some(code @ (ErrorCode::OverdraftLimitExceeded | ErrorCode::DebtOutstanding)) => code,
+        _ => ErrorCode::BudgetExceeded,
+    }
+}
+
 pub(crate) fn is_expired_commit(error: &Error) -> bool {
     error.error_code() == Some(ErrorCode::ReservationExpired) || error.status() == Some(410)
 }
@@ -728,6 +768,7 @@ impl CyclesClient {
 
         if resp.decision.is_denied() {
             return Err(Error::BudgetExceeded {
+                code: deny_error_code(resp.reason_code.as_deref()),
                 message: resp
                     .reason_code
                     .clone()
@@ -834,6 +875,11 @@ impl CyclesClient {
             match self.create_reservation_attempt(req).await {
                 Ok(response) => {
                     let received_at = tokio::time::Instant::now();
+                    log_unknown_deny_reason(
+                        RESERVATIONS_PATH,
+                        response.decision.is_denied(),
+                        response.reason_code.as_deref(),
+                    );
                     return Ok((
                         response,
                         crate::heartbeat::ceil_ms(received_at.duration_since(sent_at)),
@@ -995,9 +1041,16 @@ impl CyclesClient {
 
     /// Preflight budget decision check (no reservation created).
     pub async fn decide(&self, req: &DecisionRequest) -> Result<DecisionResponse, Error> {
-        self.post_json(DECIDE_PATH, req, Some(req.idempotency_key.as_str()))
+        let response: DecisionResponse = self
+            .post_json(DECIDE_PATH, req, Some(req.idempotency_key.as_str()))
             .await
-            .map_err(|e| enrich_budget_not_found(e, req.estimate.unit))
+            .map_err(|e| enrich_budget_not_found(e, req.estimate.unit))?;
+        log_unknown_deny_reason(
+            DECIDE_PATH,
+            response.decision.is_denied(),
+            response.reason_code.as_deref(),
+        );
+        Ok(response)
     }
 
     /// Create a direct-debit event (no prior reservation).
@@ -1229,15 +1282,14 @@ impl CyclesClient {
             .or(header_request_id);
 
         // Classify budget-related 409 errors
-        if status == 409
-            && matches!(
-                error_code,
-                Some(ErrorCode::BudgetExceeded)
-                    | Some(ErrorCode::OverdraftLimitExceeded)
-                    | Some(ErrorCode::DebtOutstanding)
-            )
+        if let Some(
+            code @ (ErrorCode::BudgetExceeded
+            | ErrorCode::OverdraftLimitExceeded
+            | ErrorCode::DebtOutstanding),
+        ) = error_code.filter(|_| status == 409)
         {
             return Error::BudgetExceeded {
+                code,
                 message,
                 affected_scopes: vec![],
                 retry_after,
@@ -1269,6 +1321,71 @@ mod tests {
     use crate::journal::PendingCommitRecord;
     use crate::models::{Action, Amount, IdempotencyKey, Subject};
     use serde_json::json;
+
+    fn warnings_from(f: impl FnOnce()) -> String {
+        use std::sync::{Arc, Mutex};
+        #[derive(Clone, Default)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buf = Buf::default();
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let bytes = buf.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn deny_error_code_maps_budget_reasons() {
+        assert_eq!(deny_error_code(None), ErrorCode::BudgetExceeded);
+        assert_eq!(
+            deny_error_code(Some("SOME_FUTURE_REASON")),
+            ErrorCode::BudgetExceeded
+        );
+        for known in KNOWN_DENY_REASONS {
+            let expected = match *known {
+                "OVERDRAFT_LIMIT_EXCEEDED" => ErrorCode::OverdraftLimitExceeded,
+                "DEBT_OUTSTANDING" => ErrorCode::DebtOutstanding,
+                _ => ErrorCode::BudgetExceeded,
+            };
+            assert_eq!(deny_error_code(Some(known)), expected, "{known}");
+        }
+    }
+
+    #[test]
+    fn unknown_deny_reason_is_logged_once_known_ones_are_not() {
+        let logs = warnings_from(|| {
+            log_unknown_deny_reason(DECIDE_PATH, true, None);
+            for known in KNOWN_DENY_REASONS {
+                log_unknown_deny_reason(DECIDE_PATH, true, Some(known));
+            }
+            // Not a denial: nothing to log.
+            log_unknown_deny_reason(DECIDE_PATH, false, Some("SOME_FUTURE_REASON"));
+        });
+        assert!(logs.is_empty(), "unexpected warning: {logs}");
+
+        let logs = warnings_from(|| {
+            log_unknown_deny_reason(RESERVATIONS_PATH, true, Some("SOME_FUTURE_REASON"));
+        });
+        assert!(logs.contains("WARN"), "{logs}");
+        assert!(
+            logs.contains("reason_code=\"SOME_FUTURE_REASON\""),
+            "{logs}"
+        );
+        assert!(logs.contains("endpoint=\"/v1/reservations\""), "{logs}");
+    }
 
     fn test_event() -> EventCreateRequest {
         EventCreateRequest::builder()
@@ -1341,6 +1458,7 @@ mod tests {
             Some(ErrorCode::InvalidRequest)
         )));
         assert!(!requires_durable_replay(&Error::BudgetExceeded {
+            code: ErrorCode::BudgetExceeded,
             message: "budget".to_string(),
             affected_scopes: vec![],
             retry_after: None,

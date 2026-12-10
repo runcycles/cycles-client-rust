@@ -28,9 +28,17 @@ pub enum Error {
         details: Option<serde_json::Value>,
     },
 
-    /// Budget is insufficient for the requested operation (HTTP 409).
+    /// Budget is insufficient for the requested operation: an HTTP 409
+    /// `BUDGET_EXCEEDED`, `OVERDRAFT_LIMIT_EXCEEDED` or `DEBT_OUTSTANDING`,
+    /// or a `DENY` decision on a reservation. `code` says which.
     #[error("budget exceeded: {message}")]
     BudgetExceeded {
+        /// The protocol error code: [`ErrorCode::BudgetExceeded`],
+        /// [`ErrorCode::OverdraftLimitExceeded`] or
+        /// [`ErrorCode::DebtOutstanding`]. For a `DENY` decision it comes from
+        /// the response's `reason_code` when that is one of these three, and
+        /// is `BudgetExceeded` otherwise.
+        code: ErrorCode,
         /// Human-readable error message.
         message: String,
         /// Scopes that are over budget.
@@ -152,7 +160,10 @@ impl Error {
         )
     }
 
-    /// Returns `true` if this is a budget exceeded error.
+    /// Returns `true` for any budget denial: an [`Error::BudgetExceeded`]
+    /// (whatever its `code`) or an API error carrying `BUDGET_EXCEEDED`.
+    /// Use [`Error::error_code`], [`Error::is_overdraft_limit_exceeded`] or
+    /// [`Error::is_debt_outstanding`] to tell the causes apart.
     pub fn is_budget_exceeded(&self) -> bool {
         matches!(self, Self::BudgetExceeded { .. })
             || matches!(
@@ -162,6 +173,17 @@ impl Error {
                     ..
                 }
             )
+    }
+
+    /// Returns `true` if the overdraft limit was exceeded
+    /// (`OVERDRAFT_LIMIT_EXCEEDED`).
+    pub fn is_overdraft_limit_exceeded(&self) -> bool {
+        self.error_code() == Some(ErrorCode::OverdraftLimitExceeded)
+    }
+
+    /// Returns `true` if the scope has outstanding debt (`DEBT_OUTSTANDING`).
+    pub fn is_debt_outstanding(&self) -> bool {
+        self.error_code() == Some(ErrorCode::DebtOutstanding)
     }
 
     /// Returns `true` if this is a tenant-closed error (`TENANT_CLOSED`).
@@ -218,7 +240,7 @@ impl Error {
     pub fn error_code(&self) -> Option<ErrorCode> {
         match self {
             Self::Api { code, .. } => *code,
-            Self::BudgetExceeded { .. } => Some(ErrorCode::BudgetExceeded),
+            Self::BudgetExceeded { code, .. } => Some(*code),
             _ => None,
         }
     }
