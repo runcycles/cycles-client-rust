@@ -53,6 +53,7 @@ fn api_error_unknown_code_is_retryable() {
 #[test]
 fn budget_exceeded_error() {
     let err = Error::BudgetExceeded {
+        code: ErrorCode::BudgetExceeded,
         message: "Over budget".into(),
         affected_scopes: vec!["tenant:acme".into()],
         retry_after: Some(Duration::from_millis(10000)),
@@ -72,6 +73,7 @@ fn budget_exceeded_error() {
 #[test]
 fn budget_exceeded_without_retry_not_retryable() {
     let err = Error::BudgetExceeded {
+        code: ErrorCode::BudgetExceeded,
         message: "Over budget".into(),
         affected_scopes: vec![],
         retry_after: None,
@@ -89,6 +91,7 @@ fn budget_exceeded_retryable_only_on_429_with_retry_after() {
     // invariant is pinned so a future construction site cannot silently
     // widen retry behavior.
     let retryable = Error::BudgetExceeded {
+        code: ErrorCode::BudgetExceeded,
         message: "Over budget".into(),
         affected_scopes: vec![],
         retry_after: Some(Duration::from_secs(1)),
@@ -99,6 +102,7 @@ fn budget_exceeded_retryable_only_on_429_with_retry_after() {
 
     // 429 without a delay: not retryable.
     let no_delay = Error::BudgetExceeded {
+        code: ErrorCode::BudgetExceeded,
         message: "Over budget".into(),
         affected_scopes: vec![],
         retry_after: None,
@@ -110,6 +114,7 @@ fn budget_exceeded_retryable_only_on_429_with_retry_after() {
     // DENY-decision-derived (no HTTP error status) with a delay: not
     // retryable — the delay is advisory, the denial is a budget fact.
     let deny_derived = Error::BudgetExceeded {
+        code: ErrorCode::BudgetExceeded,
         message: "Over budget".into(),
         affected_scopes: vec![],
         retry_after: Some(Duration::from_secs(1)),
@@ -225,6 +230,7 @@ fn recovery_wrappers_preserve_the_latest_retry_after() {
 #[test]
 fn error_display() {
     let err = Error::BudgetExceeded {
+        code: ErrorCode::BudgetExceeded,
         message: "Over budget".into(),
         affected_scopes: vec![],
         retry_after: None,
@@ -305,6 +311,7 @@ fn tenant_closed_helper_false_for_other_variants() {
     assert!(!err.is_tenant_closed());
 
     let budget = Error::BudgetExceeded {
+        code: ErrorCode::BudgetExceeded,
         message: "Over budget".into(),
         affected_scopes: vec![],
         retry_after: None,
@@ -442,4 +449,44 @@ fn client_side_errors_preserve_diagnostics_and_sources() {
         assert!(StdError::source(&error).is_none());
         assert!(!error.is_retryable());
     }
+}
+
+#[test]
+fn budget_cause_helpers_follow_error_code() {
+    let budget = |code| Error::BudgetExceeded {
+        code,
+        message: "denied".into(),
+        affected_scopes: vec![],
+        retry_after: None,
+        request_id: None,
+        status: Some(409),
+    };
+    let overdraft = budget(ErrorCode::OverdraftLimitExceeded);
+    assert!(overdraft.is_overdraft_limit_exceeded());
+    assert!(!overdraft.is_debt_outstanding());
+    assert!(overdraft.is_budget_exceeded());
+    assert_eq!(
+        overdraft.error_code(),
+        Some(ErrorCode::OverdraftLimitExceeded)
+    );
+
+    let debt = budget(ErrorCode::DebtOutstanding);
+    assert!(debt.is_debt_outstanding());
+    assert!(!debt.is_overdraft_limit_exceeded());
+
+    let exceeded = budget(ErrorCode::BudgetExceeded);
+    assert!(!exceeded.is_overdraft_limit_exceeded());
+    assert!(!exceeded.is_debt_outstanding());
+
+    // An Api error carrying the code (e.g. a non-409 status) answers too.
+    let api = Error::Api {
+        status: 400,
+        code: Some(ErrorCode::DebtOutstanding),
+        message: "debt".into(),
+        request_id: None,
+        retry_after: None,
+        details: None,
+    };
+    assert!(api.is_debt_outstanding());
+    assert!(!Error::Config("x".into()).is_debt_outstanding());
 }

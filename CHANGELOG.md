@@ -4,6 +4,34 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking: `Error::BudgetExceeded` keeps the server's error code.** The
+  variant has a new `code: ErrorCode` field, and `error_code()` returns it.
+  A `409` with `OVERDRAFT_LIMIT_EXCEEDED` or `DEBT_OUTSTANDING` used to become
+  `Error::BudgetExceeded` with `error_code()` reporting `BudgetExceeded`, so
+  callers and logs could not tell the three causes apart. For a `DENY`
+  decision from `reserve`, `code` comes from `reason_code` when it is one of
+  the three budget codes and is `BudgetExceeded` otherwise. Code that builds
+  the variant must set `code`; patterns that list its fields without `..`
+  must add it. `is_budget_exceeded()` still returns `true` for all three.
+
+### Added
+
+- `Error::is_overdraft_limit_exceeded()` and `Error::is_debt_outstanding()`.
+
+### Fixed
+
+- `decide`, `create_reservation`, `create_reservation_with_metadata` and
+  `reserve` log a `WARN` with the `reason_code` when a `DENY` carries a reason
+  the runtime spec doesn't list, as the spec's `DecisionReasonCode` rules
+  require. The response is unchanged; `reserve` still returns
+  `Error::BudgetExceeded`.
+- Journal replay's discard log now records `OVERDRAFT_LIMIT_EXCEEDED` or
+  `DEBT_OUTSTANDING` as the `error_code` instead of `BUDGET_EXCEEDED`.
+
 ## [0.3.5] - 2026-12-09
 
 ### Fixed

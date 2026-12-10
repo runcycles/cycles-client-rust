@@ -183,11 +183,16 @@ Errors use pattern matching:
 
 ```rust,no_run
 use runcycles::Error;
+use runcycles::models::ErrorCode;
 
 # fn example(err: Error) {
 match err {
-    Error::BudgetExceeded { message, .. } => {
-        println!("Budget exceeded: {}", message);
+    Error::BudgetExceeded { code: ErrorCode::DebtOutstanding, .. } => {
+        println!("Scope has outstanding debt; repay it before spending");
+    }
+    Error::BudgetExceeded { code, message, .. } => {
+        // BudgetExceeded or OverdraftLimitExceeded
+        println!("Budget denied ({:?}): {}", code, message);
     }
     Error::Api { status, code, .. } => {
         println!("API error ({}): {:?}", status, code);
@@ -199,6 +204,13 @@ match err {
 }
 # }
 ```
+
+`Error::BudgetExceeded` is returned for a `409` with `BUDGET_EXCEEDED`,
+`OVERDRAFT_LIMIT_EXCEEDED` or `DEBT_OUTSTANDING`, and for any `DENY` decision
+from `reserve`. Other `409` rejections, such as `BUDGET_FROZEN` or
+`BUDGET_CLOSED` on a live reservation, arrive as `Error::Api`. Its `code` field (also returned by
+`error_code()`) says which; `is_overdraft_limit_exceeded()` and
+`is_debt_outstanding()` test for the last two.
 
 ## Configuration
 

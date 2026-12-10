@@ -1538,3 +1538,98 @@ async fn get_error_with_non_json_body_preserves_status_and_header_metadata() {
     assert!(error.is_retryable());
     assert!(matches!(error, Error::Api { message, .. } if message == "HTTP 503"));
 }
+
+#[tokio::test]
+async fn create_reservation_409_keeps_budget_error_code() {
+    for (wire, code) in [
+        ("BUDGET_EXCEEDED", ErrorCode::BudgetExceeded),
+        (
+            "OVERDRAFT_LIMIT_EXCEEDED",
+            ErrorCode::OverdraftLimitExceeded,
+        ),
+        ("DEBT_OUTSTANDING", ErrorCode::DebtOutstanding),
+    ] {
+        let (server, client) = setup().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/reservations"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+                "error": wire,
+                "message": "denied",
+                "request_id": "req-409"
+            })))
+            .mount(&server)
+            .await;
+
+        let req = ReservationCreateRequest::builder()
+            .subject(Subject {
+                tenant: Some("acme".into()),
+                ..Default::default()
+            })
+            .action(Action::new("llm.completion", "gpt-4o"))
+            .estimate(Amount::usd_microcents(1))
+            .build();
+
+        let err = client.create_reservation(&req).await.unwrap_err();
+        assert!(
+            matches!(err, Error::BudgetExceeded { code: c, .. } if c == code),
+            "{wire}: {err:?}"
+        );
+        assert!(err.is_budget_exceeded(), "{wire}");
+        assert_eq!(err.error_code(), Some(code), "{wire}");
+        assert_eq!(
+            err.is_overdraft_limit_exceeded(),
+            code == ErrorCode::OverdraftLimitExceeded,
+            "{wire}"
+        );
+        assert_eq!(
+            err.is_debt_outstanding(),
+            code == ErrorCode::DebtOutstanding,
+            "{wire}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn reserve_deny_maps_reason_code_to_error_code() {
+    for (reason, code) in [
+        (Some("BUDGET_EXCEEDED"), ErrorCode::BudgetExceeded),
+        (
+            Some("OVERDRAFT_LIMIT_EXCEEDED"),
+            ErrorCode::OverdraftLimitExceeded,
+        ),
+        (Some("DEBT_OUTSTANDING"), ErrorCode::DebtOutstanding),
+        // Not a budget code: still reported as BUDGET_EXCEEDED.
+        (Some("BUDGET_FROZEN"), ErrorCode::BudgetExceeded),
+        (Some("SOME_FUTURE_REASON"), ErrorCode::BudgetExceeded),
+        (None, ErrorCode::BudgetExceeded),
+    ] {
+        let (server, client) = setup().await;
+        let mut body = json!({"decision": "DENY", "affected_scopes": ["tenant:acme"]});
+        if let Some(reason) = reason {
+            body["reason_code"] = json!(reason);
+        }
+        Mock::given(method("POST"))
+            .and(path("/v1/reservations"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+
+        let err = client
+            .reserve(
+                ReservationCreateRequest::builder()
+                    .subject(Subject {
+                        tenant: Some("acme".into()),
+                        ..Default::default()
+                    })
+                    .action(Action::new("llm.completion", "gpt-4o"))
+                    .estimate(Amount::usd_microcents(1))
+                    .build(),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(err.is_budget_exceeded(), "{reason:?}");
+        assert_eq!(err.error_code(), Some(code), "{reason:?}");
+        assert_eq!(err.status(), None, "{reason:?}");
+    }
+}
