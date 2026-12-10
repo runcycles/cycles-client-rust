@@ -490,3 +490,15 @@ fn budget_cause_helpers_follow_error_code() {
     assert!(api.is_debt_outstanding());
     assert!(!Error::Config("x".into()).is_debt_outstanding());
 }
+
+#[test]
+fn settlement_error_is_none_for_other_variants() {
+    assert!(Error::Validation("x".into()).settlement_error().is_none());
+    let wrapped = Error::SettlementFailed {
+        reservation_id: "rsv".into(),
+        commit_error: Box::new(Error::Config("bad".into())),
+    };
+    assert!(matches!(wrapped.settlement_error(), Some(Error::Config(_))));
+    assert_eq!(wrapped.retry_after(), None);
+    assert!(!wrapped.is_retryable());
+}

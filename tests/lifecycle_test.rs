@@ -322,3 +322,182 @@ async fn with_cycles_without_subject_or_defaults_fails_validation() {
     );
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+// --- Commit failures after the closure ran: Error::SettlementFailed ---
+
+async fn run_committing(client: &CyclesClient) -> Result<String, Error> {
+    with_cycles(
+        client,
+        WithCyclesConfig::new(Amount::tokens(1000))
+            .action("llm.completion", "gpt-4o")
+            .subject(Subject {
+                tenant: Some("acme".into()),
+                ..Default::default()
+            }),
+        |_ctx| async move { Ok(("done".to_string(), Amount::tokens(2000))) },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn with_cycles_commit_rejection_is_settlement_failed_not_budget_exceeded() {
+    let (server, client) = setup().await;
+    mock_reserve("rsv_sf1").mount(&server).await;
+    mock_extend("rsv_sf1").mount(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/reservations/rsv_sf1/commit"))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+            "error": "BUDGET_EXCEEDED",
+            "message": "commit exceeds remaining budget",
+            "request_id": "req-sf1"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    mock_release("rsv_sf1").expect(0).mount(&server).await;
+
+    let err = run_committing(&client).await.unwrap_err();
+
+    assert!(
+        !err.is_budget_exceeded(),
+        "outer error must not read as a denial"
+    );
+    assert!(!err.is_retryable());
+    assert_eq!(err.error_code(), None);
+    let Error::SettlementFailed {
+        reservation_id,
+        commit_error,
+    } = &err
+    else {
+        panic!("expected SettlementFailed, got {err:?}");
+    };
+    assert_eq!(reservation_id, "rsv_sf1");
+    assert!(matches!(
+        **commit_error,
+        Error::BudgetExceeded {
+            code: ErrorCode::BudgetExceeded,
+            status: Some(409),
+            ..
+        }
+    ));
+    assert!(err.settlement_error().unwrap().is_budget_exceeded());
+    // Shown in Display, so not repeated in the source chain.
+    assert!(std::error::Error::source(&err).is_none());
+    let shown = err.to_string();
+    assert!(shown.contains("guarded work completed"), "{shown}");
+    assert!(shown.contains("rsv_sf1"), "{shown}");
+}
+
+#[tokio::test]
+async fn with_cycles_commit_server_error_is_settlement_failed_and_not_retryable() {
+    let server = MockServer::start().await;
+    let client = CyclesClient::builder("test-key", server.uri())
+        .journal_enabled(false)
+        .retry_enabled(false)
+        .build();
+    mock_reserve("rsv_sf2").mount(&server).await;
+    mock_extend("rsv_sf2").mount(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/reservations/rsv_sf2/commit"))
+        .respond_with(
+            ResponseTemplate::new(503)
+                .insert_header("Retry-After", "7")
+                .set_body_json(json!({
+                    "error": "INTERNAL_ERROR",
+                    "message": "unavailable",
+                    "request_id": "req-sf2"
+                })),
+        )
+        .mount(&server)
+        .await;
+
+    let err = run_committing(&client).await.unwrap_err();
+
+    let source = err.settlement_error().expect("SettlementFailed");
+    assert!(source.is_retryable(), "the commit itself may be retried");
+    assert!(
+        !err.is_retryable(),
+        "re-running with_cycles would redo the work"
+    );
+    assert_eq!(err.retry_after(), Some(std::time::Duration::from_secs(7)));
+}
+
+#[tokio::test]
+async fn with_cycles_journaled_commit_is_settlement_failed_wrapping_commit_pending() {
+    let server = MockServer::start().await;
+    let journal_dir = tempfile::tempdir().unwrap();
+    let client = CyclesClient::builder("test-key", server.uri())
+        .journal_dir(journal_dir.path())
+        .retry_enabled(true)
+        .retry_max_attempts(0)
+        .retry_initial_delay(std::time::Duration::ZERO)
+        .build();
+    mock_reserve("rsv_sf3").mount(&server).await;
+    mock_extend("rsv_sf3").mount(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/reservations/rsv_sf3/commit"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({
+            "error": "INTERNAL_ERROR",
+            "message": "unavailable",
+            "request_id": "req-sf3"
+        })))
+        .mount(&server)
+        .await;
+
+    let err = run_committing(&client).await.unwrap_err();
+
+    assert!(
+        matches!(
+            err.settlement_error(),
+            Some(Error::CommitPending { reservation_id, .. }) if reservation_id == "rsv_sf3"
+        ),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn with_cycles_journaled_rejection_is_not_kept_for_replay() {
+    let server = MockServer::start().await;
+    let journal_dir = tempfile::tempdir().unwrap();
+    let client = CyclesClient::builder("test-key", server.uri())
+        .journal_dir(journal_dir.path())
+        .retry_enabled(true)
+        .retry_max_attempts(0)
+        .retry_initial_delay(std::time::Duration::ZERO)
+        .build();
+    mock_reserve("rsv_sf4").mount(&server).await;
+    mock_extend("rsv_sf4").mount(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/reservations/rsv_sf4/commit"))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+            "error": "BUDGET_EXCEEDED",
+            "message": "commit exceeds remaining budget",
+            "request_id": "req-sf4"
+        })))
+        .mount(&server)
+        .await;
+
+    let err = run_committing(&client).await.unwrap_err();
+
+    assert!(
+        matches!(err.settlement_error(), Some(Error::BudgetExceeded { .. })),
+        "got {err:?}"
+    );
+    let leftover: Vec<_> = walk(journal_dir.path());
+    assert!(leftover.is_empty(), "journal should be empty: {leftover:?}");
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                out.extend(walk(&p));
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out
+}

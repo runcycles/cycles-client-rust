@@ -187,7 +187,16 @@ fn subject_with_client_defaults(subject: Option<Subject>, defaults: &CyclesConfi
 /// success or `Err` on failure.
 ///
 /// - On **success**: commits with the returned `actual_cost`, returns `result`.
-/// - On **error**: releases the reservation automatically, propagates the error.
+///   If that commit fails, returns [`Error::SettlementFailed`] wrapping the
+///   commit error: the work ran, so its spend is real.
+/// - On **error**: releases the reservation automatically and returns
+///   [`Error::Validation`].
+///
+/// Any other error means the closure never ran: the reservation was denied
+/// ([`Error::BudgetExceeded`]) or could not be made. Only those can be
+/// handled by falling back or retrying without running the work twice. A
+/// retry uses a new idempotency key, so if a lost response hid a reservation
+/// the server did create, its hold stays until it expires.
 ///
 /// # Example
 ///
@@ -265,8 +274,14 @@ where
                 metrics: config.metrics,
                 metadata: None,
             };
-            guard.commit(commit_req).await?;
-            Ok(result)
+            let reservation_id = guard.reservation_id().as_str().to_owned();
+            match guard.commit(commit_req).await {
+                Ok(_) => Ok(result),
+                Err(e) => Err(Error::SettlementFailed {
+                    reservation_id,
+                    commit_error: Box::new(e),
+                }),
+            }
         }
         Err(e) => {
             let _ = guard.release(format!("guarded_function_failed: {e}")).await;

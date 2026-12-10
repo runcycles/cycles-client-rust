@@ -94,6 +94,31 @@ pub enum Error {
         last_error: Box<Error>,
     },
 
+    /// The [`with_cycles`](crate::with_cycles) closure completed, but settling
+    /// its reservation failed.
+    ///
+    /// The guarded work has already run, so treat its spend as real: do not
+    /// fall back to a cheaper path or re-run the closure as if nothing
+    /// happened. `commit_error` is the error from the commit. For example
+    /// [`Error::BudgetExceeded`] for a 409 `BUDGET_EXCEEDED` or
+    /// `OVERDRAFT_LIMIT_EXCEEDED` commit rejection, [`Error::CommitPending`]
+    /// when the settlement is queued for replay, or a transport error. Only
+    /// `CommitPending` confirms the SDK queued it; for any other error,
+    /// reconcile the reservation before settling it another way. Use
+    /// [`Error::settlement_error`] to reach it.
+    /// Any other error from `with_cycles` means the closure never ran
+    /// (reservation denied or failed) or failed itself
+    /// ([`Error::Validation`]).
+    #[error(
+        "guarded work completed but settlement of reservation {reservation_id} failed: {commit_error}"
+    )]
+    SettlementFailed {
+        /// The reservation whose settlement failed.
+        reservation_id: String,
+        /// The error from the commit.
+        commit_error: Box<Error>,
+    },
+
     /// Failed to deserialize the response body.
     #[error("failed to deserialize response: {0}")]
     Deserialization(#[source] serde_json::Error),
@@ -136,6 +161,8 @@ impl Error {
             // inline retry) and the event fallback (including its own bounded
             // retry) have already run to completion.
             Self::CommitRecoveryFailed { .. } | Self::CommitPending { .. } => false,
+            // Retrying `with_cycles` would run the guarded work again.
+            Self::SettlementFailed { .. } => false,
             Self::Deserialization(_) | Self::Config(_) | Self::Validation(_) => false,
         }
     }
@@ -223,6 +250,7 @@ impl Error {
             Self::BudgetExceeded { retry_after, .. } => *retry_after,
             Self::CommitRecoveryFailed { event_error, .. } => event_error.retry_after(),
             Self::CommitPending { last_error, .. } => last_error.retry_after(),
+            Self::SettlementFailed { commit_error, .. } => commit_error.retry_after(),
             _ => None,
         }
     }
@@ -232,6 +260,16 @@ impl Error {
         match self {
             Self::Api { request_id, .. } => request_id.as_deref(),
             Self::BudgetExceeded { request_id, .. } => request_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Returns the commit error inside an [`Error::SettlementFailed`]: the
+    /// guarded work ran and its settlement failed with this error. `None`
+    /// for every other variant.
+    pub fn settlement_error(&self) -> Option<&Error> {
+        match self {
+            Self::SettlementFailed { commit_error, .. } => Some(commit_error),
             _ => None,
         }
     }

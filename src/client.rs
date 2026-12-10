@@ -129,6 +129,8 @@ pub(crate) fn requires_durable_replay(error: &Error) -> bool {
         }
         Error::BudgetExceeded { .. } => error.is_retryable(),
         Error::CommitRecoveryFailed { event_error, .. } => requires_durable_replay(event_error),
+        // Only `with_cycles` builds this, after settlement; classify its cause.
+        Error::SettlementFailed { commit_error, .. } => requires_durable_replay(commit_error),
         // A validation failure while decoding a successful fallback is
         // ambiguous. Generated request validation happens before journaling,
         // so retaining here cannot make a caller input error retry forever.
@@ -1436,6 +1438,14 @@ mod tests {
         assert!(requires_durable_replay(&Error::Deserialization(
             serde_error
         )));
+        assert!(requires_durable_replay(&Error::SettlementFailed {
+            reservation_id: "rsv".into(),
+            commit_error: Box::new(Error::Validation("decode".into())),
+        }));
+        assert!(!requires_durable_replay(&Error::SettlementFailed {
+            reservation_id: "rsv".into(),
+            commit_error: Box::new(Error::Config("bad".into())),
+        }));
         assert!(requires_durable_replay(&Error::CommitPending {
             reservation_id: "rsv".to_string(),
             last_error: Box::new(api_error(503, Some(ErrorCode::InternalError))),

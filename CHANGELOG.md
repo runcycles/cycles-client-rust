@@ -4,6 +4,32 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking: `with_cycles` reports a failed commit as
+  `Error::SettlementFailed`.** When the closure succeeded but the commit
+  failed, `with_cycles` used to return the commit error itself, so a commit
+  rejected with `409 BUDGET_EXCEEDED` or `OVERDRAFT_LIMIT_EXCEEDED` looked
+  exactly like a denied reservation, and a transport error after the work
+  looked like one before it. Callers that fell back or retried on those
+  errors could pay twice. The new variant carries `reservation_id` and the
+  commit error as `commit_error` (also returned by the new
+  `Error::settlement_error()`), which can be `CommitPending` or
+  `CommitRecoveryFailed`. Like those variants it shows the inner error in its
+  message and has no `std::error::Error::source()`. `is_retryable()` is `false` for it, because
+  re-running `with_cycles` re-runs the work; `retry_after()` delegates to the
+  commit error; `error_code()`, `status()`, `request_id()` and
+  `is_budget_exceeded()` return nothing for it. Code that matched commit
+  errors from `with_cycles` directly must match
+  `Error::SettlementFailed { commit_error, .. }`, and exhaustive matches on `Error`
+  need the new arm. `CycleGuard::commit` is unchanged.
+
+### Added
+
+- `Error::SettlementFailed` and `Error::settlement_error()`.
+
 ## [0.4.0] - 2026-12-10
 
 ### Changed
