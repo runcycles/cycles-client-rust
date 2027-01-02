@@ -1,5 +1,13 @@
 # Protocol Conformance Audit — Rust Client
 
+## 2027-01-02 — Audit exception for a development-only dependency, and no `uuid` 1.27+ proposals
+
+**Problem.** Cargo Audit fails on `main` and on every pull request that changes `Cargo.toml`, `Cargo.lock` or the audit workflow, because of RUSTSEC-2026-0733: `eventsource-stream` 0.2.3 panics when a stream starts with a UTF-8 byte order mark. The advisory lists no fixed version. Separately, Dependabot keeps proposing `uuid` versions that need Rust 1.89, which cannot pass while this crate supports Rust 1.88 (pull request #135).
+
+**Change.** The audit command ignores that one advisory; other vulnerabilities and unmaintained, unsound or yanked dependencies still fail the check. `eventsource-stream` comes only from the dev-dependency `async-openai`, which the `async_openai_completion` example uses, so users of `runcycles` do not get it through this crate. Dependabot ignores `uuid` 1.27.0 and later, matching the limit in `Cargo.toml`. The ignore can also hide a Dependabot security update for `uuid`, but the weekly Cargo Audit run still reports advisories for the locked version.
+
+**Verification.** `cargo tree -i eventsource-stream -e normal` finds no path to the crate, and with dev-dependencies included the only path is through `async-openai`. No source, dependency or lockfile change.
+
 ## 2026-12-10 — `with_cycles` settlement failures get their own error (0.5.0, breaking)
 
 **Problem.** `with_cycles` propagated `guard.commit(...)` errors with `?`. A commit rejected with `409 BUDGET_EXCEEDED` or `OVERDRAFT_LIMIT_EXCEEDED` maps to `Error::BudgetExceeded`, the same variant as a `DENY` on the reservation, and transport, 5xx and deserialization errors are likewise identical before and after the closure. A caller could not tell from the error whether the guarded work had run, so documented fallback and retry patterns needed a caller-side "the closure started" flag, and code without one could pay twice (fallback after paid work) or hide spend. The Python `@cycles` decorator and TypeScript `withCycles` handle commit request failures (HTTP and transport) internally and do not raise them to the caller, so they have no such ambiguity; they do propagate failures in settlement setup, such as a failed journal write, after the work succeeded.

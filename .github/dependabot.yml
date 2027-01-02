@@ -4,6 +4,11 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # uuid 1.27+ requires Rust 1.89; this crate supports Rust 1.88. Remove
+      # this together with the "<1.27" limit in Cargo.toml when that changes.
+      - dependency-name: "uuid"
+        versions: [">=1.27.0"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
