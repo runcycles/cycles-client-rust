@@ -46,5 +46,10 @@ jobs:
       # run cheap enough to not matter.
       - name: Install cargo-audit
         uses: taiki-e/install-action@afea7909ea88a333ce55be12cacc66fde3989e55 # cargo-audit
+      # RUSTSEC-2026-0733: eventsource-stream 0.2.3 panics when a stream
+      # starts with a byte order mark. No fixed release exists. Only the
+      # dev-dependency async-openai pulls it in, so it is not part of the
+      # published crate's dependencies. Remove the exception once a fixed
+      # version is out or async-openai stops using the crate.
       - name: Run cargo audit
-        run: cargo audit --deny warnings
+        run: cargo audit --deny warnings --ignore RUSTSEC-2026-0733
